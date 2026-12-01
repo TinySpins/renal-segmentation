@@ -39,11 +39,11 @@ def _kidney_ap_range(mask3d, pad=3):
     a0, a1 = int(idxs.min()), int(idxs.max())
     a0 = max(0, a0 - pad)
     a1 = min(mask3d.shape[0] - 1, a1 + pad)
-    # high → low AP index as back → front (swap if needed on your data)
+    # high → low AP as back → front (swap to range(a0, a1+1) if reversed)
     return list(range(a1, a0 - 1, -1))
 
 
-def _grid_shape(n, max_cols=8):
+def _grid_shape(n, max_cols=5):
     cols = min(max_cols, max(1, n))
     rows = int(np.ceil(float(n) / cols))
     return rows, cols
@@ -55,22 +55,26 @@ def _jet_label_color(val):
 
 
 def _page_coronal_grid(fig, recon, ap_list, time_index, overlay_dict,
-                       title, legend_items=None, max_cols=4):
+                       title, legend_items=None, max_cols=5):
+    """
+    Coronal thumbnails left→right, then down.
+    overlay_dict: name -> (mask3d, style)
+      ('bool', cmap, alpha) or ('labels', vmin, vmax, cmap, alpha)
+    """
     n = len(ap_list)
     nrows, ncols = _grid_shape(n, max_cols=max_cols)
     fig.set_size_inches(11.69, 8.27)
 
     has_leg = bool(legend_items)
-    # Image area; leave room under for legend axes
     if has_leg:
         fig.subplots_adjust(
-            left=0.03, right=0.97, top=0.92, bottom=0.14,
-            wspace=0.06, hspace=0.08,
+            left=0.03, right=0.97, top=0.90, bottom=0.16,
+            wspace=0.05, hspace=0.28,
         )
     else:
         fig.subplots_adjust(
-            left=0.03, right=0.97, top=0.92, bottom=0.03,
-            wspace=0.06, hspace=0.08,
+            left=0.03, right=0.97, top=0.90, bottom=0.04,
+            wspace=0.05, hspace=0.28,
         )
 
     bg = recon[:, :, :, time_index]
@@ -106,11 +110,11 @@ def _page_coronal_grid(fig, recon, ap_list, time_index, overlay_dict,
         ax = fig.add_subplot(nrows, ncols, j + 1)
         ax.axis('off')
 
-    fig.suptitle(title, fontsize=12, y=0.98)
+    fig.suptitle(title, fontsize=12, y=0.97)
 
     if has_leg:
-        # Dedicated axes — reliable on Matplotlib 2.x / PDF
-        ax_leg = fig.add_axes([0.05, 0.02, 0.90, 0.10])
+        # Dedicated axes — reliable on Matplotlib 2.x in PDF
+        ax_leg = fig.add_axes([0.05, 0.02, 0.90, 0.11])
         ax_leg.axis('off')
         ax_leg.legend(
             handles=list(legend_items),
@@ -202,6 +206,7 @@ def write_qa_pdf(
             {'wk': (whole_kidney > 0, ('bool', 'Reds', 0.35))},
             'Whole kidney (coronal, back → front)',
             legend_items=None,
+            max_cols=5,
         )
         pdf.savefig(fig)
         plt.close(fig)
@@ -221,6 +226,7 @@ def write_qa_pdf(
             {'lab': (final_labels, ('labels', 2, 7, 'jet', 0.45))},
             'Tissue labels (coronal, back → front)',
             legend_items=handles_labels,
+            max_cols=5,
         )
         pdf.savefig(fig)
         plt.close(fig)
@@ -252,6 +258,7 @@ def write_qa_pdf(
             fig, recon, ap_list, time_index, overlays,
             'Diagnostics: fill / hilum / brim / uncertain (coronal)',
             legend_items=handles5 if handles5 else None,
+            max_cols=5,
         )
         pdf.savefig(fig)
         plt.close(fig)
@@ -259,10 +266,10 @@ def write_qa_pdf(
         # ----- 6) PCA -----
         fig = plt.figure(figsize=(11.69, 8.27))
         n = len(ap_list)
-        nrows, ncols = _grid_shape(n, max_cols=8)
+        nrows, ncols = _grid_shape(n, max_cols=5)
         fig.subplots_adjust(
-            left=0.02, right=0.98, top=0.93, bottom=0.03,
-            wspace=0.04, hspace=0.12,
+            left=0.03, right=0.97, top=0.90, bottom=0.04,
+            wspace=0.05, hspace=0.28,
         )
         for i, ap in enumerate(ap_list):
             ax = fig.add_subplot(nrows, ncols, i + 1)
@@ -271,7 +278,7 @@ def write_qa_pdf(
             ], axis=-1)
             rgb = np.clip(rgb, 0, 1)
             ax.imshow(rgb, interpolation='none', aspect='equal')
-            ax.set_title('AP=%d' % ap, fontsize=6)
+            ax.set_title('AP=%d' % ap, fontsize=7)
             ax.set_xticks([])
             ax.set_yticks([])
             for spine in ax.spines.values():
@@ -279,7 +286,7 @@ def write_qa_pdf(
         for j in range(n, nrows * ncols):
             ax = fig.add_subplot(nrows, ncols, j + 1)
             ax.axis('off')
-        fig.suptitle('PCA map (coronal, back → front)', fontsize=12, y=0.98)
+        fig.suptitle('PCA map (coronal, back → front)', fontsize=12, y=0.97)
         pdf.savefig(fig)
         plt.close(fig)
 
