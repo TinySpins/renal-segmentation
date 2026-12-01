@@ -54,23 +54,20 @@ def _jet_label_color(val):
     return plt.cm.jet((float(val) - 2.0) / 5.0)
 
 
-def _draw_ap_label(ax, ap, img_shape):
+def _draw_ap_label(ax, ap):
     """
-    White vertical AP label on the left side of the image (data coords).
-    Always sits in the margin of the FOV; does not use axes title space.
+    White vertical AP label, centered on the left side of the image.
     """
-    h, w = img_shape[0], img_shape[1]
     ax.text(
-        0.02 * w,
-        0.50 * h,
+        0.04, 0.5,
         'AP=%d' % ap,
+        transform=ax.transAxes,
         color='white',
         fontsize=6,
         fontweight='bold',
-        ha='left',
+        ha='center',
         va='center',
         rotation=90,
-        rotation_mode='anchor',
         clip_on=True,
         zorder=20,
     )
@@ -80,7 +77,7 @@ def _page_coronal_grid(fig, recon, ap_list, time_index, overlay_dict,
                        title, legend_items=None, max_cols=5):
     """
     Coronal thumbnails left→right, then down.
-    Slice labels: white vertical text inside each image on the left.
+    Slice labels: white vertical text, left side, vertically centered.
     overlay_dict: name -> (mask3d, style)
       ('bool', cmap, alpha) or ('labels', vmin, vmax, cmap, alpha)
     """
@@ -89,7 +86,6 @@ def _page_coronal_grid(fig, recon, ap_list, time_index, overlay_dict,
     fig.set_size_inches(11.69, 8.27)
 
     has_leg = bool(legend_items)
-    # No title band between rows → can pack tighter vertically
     if has_leg:
         fig.subplots_adjust(
             left=0.02, right=0.98, top=0.92, bottom=0.14,
@@ -124,7 +120,7 @@ def _page_coronal_grid(fig, recon, ap_list, time_index, overlay_dict,
                         lab, cmap=style[3], alpha=style[4],
                         vmin=style[1], vmax=style[2],
                         interpolation='none', aspect='equal')
-        _draw_ap_label(ax, ap, img.shape)
+        _draw_ap_label(ax, ap)
         ax.set_xticks([])
         ax.set_yticks([])
         for spine in ax.spines.values():
@@ -301,7 +297,7 @@ def write_qa_pdf(
             ], axis=-1)
             rgb = np.clip(rgb, 0, 1)
             ax.imshow(rgb, interpolation='none', aspect='equal')
-            _draw_ap_label(ax, ap, rgb.shape)
+            _draw_ap_label(ax, ap)
             ax.set_xticks([])
             ax.set_yticks([])
             for spine in ax.spines.values():
