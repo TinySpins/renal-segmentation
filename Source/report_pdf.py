@@ -54,10 +54,33 @@ def _jet_label_color(val):
     return plt.cm.jet((float(val) - 2.0) / 5.0)
 
 
+def _draw_ap_label(ax, ap, img_shape):
+    """
+    White vertical AP label on the left side of the image (data coords).
+    Always sits in the margin of the FOV; does not use axes title space.
+    """
+    h, w = img_shape[0], img_shape[1]
+    ax.text(
+        0.02 * w,
+        0.50 * h,
+        'AP=%d' % ap,
+        color='white',
+        fontsize=6,
+        fontweight='bold',
+        ha='left',
+        va='center',
+        rotation=90,
+        rotation_mode='anchor',
+        clip_on=True,
+        zorder=20,
+    )
+
+
 def _page_coronal_grid(fig, recon, ap_list, time_index, overlay_dict,
                        title, legend_items=None, max_cols=5):
     """
     Coronal thumbnails left→right, then down.
+    Slice labels: white vertical text inside each image on the left.
     overlay_dict: name -> (mask3d, style)
       ('bool', cmap, alpha) or ('labels', vmin, vmax, cmap, alpha)
     """
@@ -66,15 +89,16 @@ def _page_coronal_grid(fig, recon, ap_list, time_index, overlay_dict,
     fig.set_size_inches(11.69, 8.27)
 
     has_leg = bool(legend_items)
+    # No title band between rows → can pack tighter vertically
     if has_leg:
         fig.subplots_adjust(
-            left=0.03, right=0.97, top=0.90, bottom=0.16,
-            wspace=0.05, hspace=0.28,
+            left=0.02, right=0.98, top=0.92, bottom=0.14,
+            wspace=0.04, hspace=0.06,
         )
     else:
         fig.subplots_adjust(
-            left=0.03, right=0.97, top=0.90, bottom=0.04,
-            wspace=0.05, hspace=0.28,
+            left=0.02, right=0.98, top=0.92, bottom=0.03,
+            wspace=0.04, hspace=0.06,
         )
 
     bg = recon[:, :, :, time_index]
@@ -100,7 +124,7 @@ def _page_coronal_grid(fig, recon, ap_list, time_index, overlay_dict,
                         lab, cmap=style[3], alpha=style[4],
                         vmin=style[1], vmax=style[2],
                         interpolation='none', aspect='equal')
-        ax.set_title('AP=%d' % ap, fontsize=7)
+        _draw_ap_label(ax, ap, img.shape)
         ax.set_xticks([])
         ax.set_yticks([])
         for spine in ax.spines.values():
@@ -113,8 +137,7 @@ def _page_coronal_grid(fig, recon, ap_list, time_index, overlay_dict,
     fig.suptitle(title, fontsize=12, y=0.97)
 
     if has_leg:
-        # Dedicated axes — reliable on Matplotlib 2.x in PDF
-        ax_leg = fig.add_axes([0.05, 0.02, 0.90, 0.11])
+        ax_leg = fig.add_axes([0.05, 0.02, 0.90, 0.10])
         ax_leg.axis('off')
         ax_leg.legend(
             handles=list(legend_items),
@@ -268,8 +291,8 @@ def write_qa_pdf(
         n = len(ap_list)
         nrows, ncols = _grid_shape(n, max_cols=5)
         fig.subplots_adjust(
-            left=0.03, right=0.97, top=0.90, bottom=0.04,
-            wspace=0.05, hspace=0.28,
+            left=0.02, right=0.98, top=0.92, bottom=0.03,
+            wspace=0.04, hspace=0.06,
         )
         for i, ap in enumerate(ap_list):
             ax = fig.add_subplot(nrows, ncols, i + 1)
@@ -278,7 +301,7 @@ def write_qa_pdf(
             ], axis=-1)
             rgb = np.clip(rgb, 0, 1)
             ax.imshow(rgb, interpolation='none', aspect='equal')
-            ax.set_title('AP=%d' % ap, fontsize=7)
+            _draw_ap_label(ax, ap, rgb.shape)
             ax.set_xticks([])
             ax.set_yticks([])
             for spine in ax.spines.values():
