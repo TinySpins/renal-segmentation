@@ -280,15 +280,44 @@ def export_all_outputs(recon, final_labels, whole_kidney, dicom_list, spacing,
 # =============================================================================
 
 def hole_fill_grabcut(gc_labels):
+    """
+    Fill closed holes on *coronal* views (per AP index, axis 0).
+
+    Data layout from dicom2hdf5: (rows, cols, z) with axis 0 used as AP
+    in the QA coronal display (recon[ap, :, :]).
+
+    - Binary solid mask = binary_fill_holes on each coronal sheet
+    - Hole voxels get nearest kidney ID via 3D EDT seeded from the kidney
+    - Exterior stays 0
+
+    Returns
+    -------
+    gc_filled : labeled volume
+    hole_fill_added : bool mask of voxels added by fill
+    """
     kidney_raw = gc_labels > 0
+    nx = kidney_raw.shape[0]
     kidney_filled = np.zeros_like(kidney_raw)
-    for z in range(kidney_raw.shape[2]):
-        kidney_filled[:, :, z] = binary_fill_holes(kidney_raw[:, :, z])
+
+    # Coronal: fix AP (axis 0); plane is (cols, z)
+    for x in range(nx):
+        sl = kidney_raw[x, :, :]
+        if sl.any():
+            kidney_filled[x, :, :] = binary_fill_holes(sl)
+
+    holes = kidney_filled & ~kidney_raw
+
+    # 3D EDT: non-zero = kidney seeds
     idx = distance_transform_edt(
-        ~kidney_raw, return_distances=False, return_indices=True)
-    gc_filled = gc_labels[idx[0], idx[1], idx[2]]
+        kidney_raw, return_distances=False, return_indices=True)
+
+    gc_filled = np.zeros_like(gc_labels)
+    gc_filled[kidney_raw] = gc_labels[kidney_raw]
+    if np.any(holes):
+        gc_filled[holes] = gc_labels[idx[0], idx[1], idx[2]][holes]
+
     gc_filled[~kidney_filled] = 0
-    return gc_filled
+    return gc_filled, holes
 
 
 def kidney_minor_axis_mm(mask3d, spacing):
@@ -458,9 +487,8 @@ def run_kmeans_morph_pipeline(
             )
 
     grabcut_raw = gc_labels > 0
-    gc_filled = hole_fill_grabcut(gc_labels)
-    hole_fill_added = (gc_filled > 0) & ~grabcut_raw
-    log('After hole-fill: %s  (added vox=%d)' % (
+    gc_filled, hole_fill_added = hole_fill_grabcut(gc_labels)
+    log('After coronal hole-fill: %s  (filled hole vox=%d)' % (
         np.unique(gc_filled), int(hole_fill_added.sum())))
 
     gc_pre_hilum = gc_filled.copy()
