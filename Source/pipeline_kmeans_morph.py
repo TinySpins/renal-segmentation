@@ -3,7 +3,7 @@
 K-means + morphology renal tissue segmentation.
 
 Hilum cleanup OFF unless hilum_open_fraction > 0.
-Opening only identifies removal; subtracted from hole-filled GrabCut.
+Coronal hole-fill; whole_kidney = solid binary FOV (± hilum removal).
 
 Outputs:
   python/, nifti/, dicom/{images,whole_kidney,labels}/, qa_report.pdf
@@ -276,30 +276,23 @@ def export_all_outputs(recon, final_labels, whole_kidney, dicom_list, spacing,
 
 
 # =============================================================================
-# Hole-fill / hilum
+# Coronal hole-fill
 # =============================================================================
 
 def hole_fill_grabcut(gc_labels):
     """
-    Fill closed holes on *coronal* views (per AP index, axis 0).
-
-    Data layout from dicom2hdf5: (rows, cols, z) with axis 0 used as AP
-    in the QA coronal display (recon[ap, :, :]).
-
-    - Binary solid mask = binary_fill_holes on each coronal sheet
-    - Hole voxels get nearest kidney ID via 3D EDT seeded from the kidney
-    - Exterior stays 0
+    Fill closed holes on coronal sheets (axis 0 = AP).
 
     Returns
     -------
     gc_filled : labeled volume
-    hole_fill_added : bool mask of voxels added by fill
+    hole_fill_added : bool, voxels added by fill
+    kidney_filled : bool, solid FOV after fill (for whole_kidney)
     """
     kidney_raw = gc_labels > 0
     nx = kidney_raw.shape[0]
     kidney_filled = np.zeros_like(kidney_raw)
 
-    # Coronal: fix AP (axis 0); plane is (cols, z)
     for x in range(nx):
         sl = kidney_raw[x, :, :]
         if sl.any():
@@ -307,18 +300,22 @@ def hole_fill_grabcut(gc_labels):
 
     holes = kidney_filled & ~kidney_raw
 
-    # 3D EDT: non-zero = kidney seeds
     idx = distance_transform_edt(
         kidney_raw, return_distances=False, return_indices=True)
 
     gc_filled = np.zeros_like(gc_labels)
     gc_filled[kidney_raw] = gc_labels[kidney_raw]
     if np.any(holes):
-        gc_filled[holes] = gc_labels[idx[0], idx[1], idx[2]][holes]
+        nearest = gc_labels[idx[0], idx[1], idx[2]]
+        gc_filled[holes] = nearest[holes]
 
     gc_filled[~kidney_filled] = 0
-    return gc_filled, holes
+    return gc_filled, holes, kidney_filled
 
+
+# =============================================================================
+# Hilum stem removal (optional)
+# =============================================================================
 
 def kidney_minor_axis_mm(mask3d, spacing):
     sx, sy = float(spacing[0]), float(spacing[1])
@@ -351,9 +348,8 @@ def opening_radius_vox(minor_mm, spacing, fraction):
 
 def subtract_hilum_protrusions(gc_filled, spacing, fraction=None, si_band=0.40, log=None):
     """
-    Reference = hole-filled GrabCut.
-    Opening only identifies candidates; removal = CCs touching mid SI band.
-    Result = G0 & ~removal.
+    Opening only identifies removal; subtract from hole-filled GrabCut.
+    Returns (gc_out, removal_bool).
     """
     log = log or (lambda m: print(m))
     if fraction is None or float(fraction) <= 0:
@@ -363,7 +359,6 @@ def subtract_hilum_protrusions(gc_filled, spacing, fraction=None, si_band=0.40, 
     fraction = float(fraction)
     si_band = min(max(float(si_band), 0.05), 1.0)
     log('Hilum cleanup: ON  fraction=%.3f  si_band=%.2f' % (fraction, si_band))
-    log('  (opening identifies removal; subtracted from hole-filled GrabCut)')
 
     out = np.zeros_like(gc_filled)
     removal_all = np.zeros(gc_filled.shape, dtype=bool)
@@ -406,8 +401,7 @@ def subtract_hilum_protrusions(gc_filled, spacing, fraction=None, si_band=0.40, 
             z_lo, z_hi = z0, z1
         band = np.zeros_like(G0)
         band[:, :, z_lo:z_hi + 1] = True
-        log('Kidney %d: SI z=[%d,%d] band z=[%d,%d] (si_band=%.2f)' % (
-            kid_id, z0, z1, z_lo, z_hi, si_band))
+        log('Kidney %d: SI z=[%d,%d] band z=[%d,%d]' % (kid_id, z0, z1, z_lo, z_hi))
 
         removal = np.zeros_like(G0)
         if candidates.any():
@@ -420,7 +414,7 @@ def subtract_hilum_protrusions(gc_filled, spacing, fraction=None, si_band=0.40, 
                     n_drop += 1
                 else:
                     n_skip += 1
-            log('Kidney %d: candidate CCs remove=%d keep=%d (vox removed=%d)' % (
+            log('Kidney %d: remove CCs=%d keep=%d (vox=%d)' % (
                 kid_id, n_drop, n_skip, int(removal.sum())))
 
         removal_all |= removal
@@ -486,24 +480,40 @@ def run_kmeans_morph_pipeline(
                 root_path=root_path, threshold_multiplier=threshold_multiplier,
             )
 
-    grabcut_raw = gc_labels > 0
-    gc_filled, hole_fill_added = hole_fill_grabcut(gc_labels)
-    log('After coronal hole-fill: %s  (filled hole vox=%d)' % (
-        np.unique(gc_filled), int(hole_fill_added.sum())))
+    # ----- coronal hole-fill -----
+    gc_filled, hole_fill_added, kidney_filled = hole_fill_grabcut(gc_labels)
+    log('After coronal hole-fill: labels=%s  hole_vox=%d  solid_vox=%d' % (
+        np.unique(gc_filled), int(hole_fill_added.sum()), int(kidney_filled.sum())))
 
-    gc_pre_hilum = gc_filled.copy()
+    # ----- optional hilum -----
     gc_filled, hilum_removed = subtract_hilum_protrusions(
         gc_filled, spacing,
         fraction=hilum_open_fraction,
         si_band=hilum_si_band,
         log=log,
     )
-    log('After hilum step: %s  (removed vox=%d)' % (
+    log('After hilum: labels=%s  removed_vox=%d' % (
         np.unique(gc_filled), int(hilum_removed.sum())))
 
+    # Whole kidney = solid binary FOV minus hilum stems
+    whole_kidney_bool = kidney_filled.copy()
+    if np.any(hilum_removed):
+        whole_kidney_bool[hilum_removed] = False
+
+    # Sync labels with solid FOV
+    missing = whole_kidney_bool & (gc_filled == 0)
+    if np.any(missing):
+        seed = gc_filled > 0
+        if np.any(seed):
+            idx = distance_transform_edt(
+                seed, return_distances=False, return_indices=True)
+            nearest = gc_filled[idx[0], idx[1], idx[2]]
+            gc_filled[missing] = nearest[missing]
+    gc_filled[~whole_kidney_bool] = 0
+
     kid_ids = [k for k in np.unique(gc_filled) if k > 0]
-    kidney = gc_filled > 0
-    gc_original = kidney.copy()
+    kidney = whole_kidney_bool
+    gc_original = whole_kidney_bool.copy()
 
     log('PCA + K-means...')
     recon_diff = recon - np.amin(recon, axis=3, keepdims=True)
@@ -596,6 +606,7 @@ def run_kmeans_morph_pipeline(
 
     final_labels[med_dropped & gc_original & (final_labels == 0)] = 1
 
+    # Indent fill (temp kidney)
     gc_temp_id = np.zeros_like(gc_filled)
     for kid_id in kid_ids:
         m = gc_filled == kid_id
@@ -689,7 +700,7 @@ def run_kmeans_morph_pipeline(
         int(((final_labels == 4) | (final_labels == 5)).sum()),
         int(((final_labels == 6) | (final_labels == 7)).sum())))
 
-    whole_kidney = (gc_filled > 0).astype(np.uint8)
+    whole_kidney = whole_kidney_bool.astype(np.uint8)
 
     tissue_curves = {}
     for name, vals in [('cortex', (2, 3)), ('medulla', (4, 5)), ('pelvis', (6, 7))]:
