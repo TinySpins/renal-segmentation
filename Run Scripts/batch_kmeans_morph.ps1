@@ -12,8 +12,8 @@ $Image   = "umityoruk/renal-segmentation"
 
 # Extra args for the Python CLI (optional)
 $ExtraArgs = @(   							# e.g. @("--moco") or @("--gap-factor", "2.5")
-	"--hilum-open-fraction", "0.4"          # enable hilum cleanup; open radius = 0.4 * minor-axis (mm)
-	"--hilum-si-band", "0.40"
+	#"--hilum-open-fraction", "0.4"          # enable hilum cleanup; open radius = 0.4 * minor-axis (mm)
+	#"--hilum-si-band", "0.40"
 )
 # examples:
 # $ExtraArgs = @()   # all defaults (hilum cleanup OFF, no MoCo)
