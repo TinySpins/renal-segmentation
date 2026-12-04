@@ -20,10 +20,6 @@ def main():
     p.add_argument('output_dir', help='Folder for outputs')
     p.add_argument('--threshold-multiplier', type=float, default=1.0)
     p.add_argument('--gap-factor', type=float, default=2.5)
-    p.add_argument('--moco', action='store_true')
-    p.add_argument('--moco-ref-time', type=float, default=10.0)
-    p.add_argument('--moco-maxiter', type=int, default=40)
-    p.add_argument('--second-grabcut', action='store_true')
     p.add_argument(
         '--hilum-open-fraction', type=float, default=None,
         help='Enable hilum cleanup; radius = fraction * minor-axis (mm). Omit=off.')
@@ -38,10 +34,6 @@ def main():
         threshold_multiplier=args.threshold_multiplier,
         root_path=ROOT,
         gap_factor=args.gap_factor,
-        run_moco=args.moco,
-        moco_ref_time_s=args.moco_ref_time,
-        moco_maxiter=args.moco_maxiter,
-        run_second_grabcut=args.second_grabcut,
         hilum_open_fraction=args.hilum_open_fraction,
         hilum_si_band=args.hilum_si_band,
     )

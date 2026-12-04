@@ -555,10 +555,6 @@ def run_kmeans_morph_pipeline(
         threshold_multiplier=1,
         root_path=None,
         gap_factor=2.5,
-        run_moco=False,
-        moco_ref_time_s=10.0,
-        moco_maxiter=40,
-        run_second_grabcut=False,
         hilum_open_fraction=None,
         hilum_si_band=0.40,
 ):
@@ -585,22 +581,6 @@ def run_kmeans_morph_pipeline(
         root_path=root_path, threshold_multiplier=threshold_multiplier,
     )
     log('GrabCut labels: %s' % (np.unique(gc_labels),))
-
-    if run_moco:
-        from Source.motion_correction import motion_correct_affine_per_kidney
-        log('Running MoCo ref_time_s=%.1f' % moco_ref_time_s)
-        recon_mc, t_ref, _ = motion_correct_affine_per_kidney(
-            recon, gc_labels, temp_res,
-            ref_time_s=moco_ref_time_s, dilate_vox=3, maxiter=moco_maxiter,
-        )
-        recon = recon_mc
-        log('MoCo done t_ref=%d (%.1fs)' % (t_ref, t_ref * temp_res))
-        if run_second_grabcut:
-            log('Second GrabCut...')
-            gc_labels = renal_segment_v4(
-                recon, temp_res=temp_res, spacing=spacing,
-                root_path=root_path, threshold_multiplier=threshold_multiplier,
-            )
 
     # ID 1 = patient left, ID 2 = patient right (GrabCut order is arbitrary)
     gc_labels = assign_kidney_sides(gc_labels, dicom_list, spacing, log=log)

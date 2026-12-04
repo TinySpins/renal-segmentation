@@ -11,20 +11,16 @@ $OutRoot = Join-Path $DATA "DicomOut_kmeans_morph"
 $Image   = "umityoruk/renal-segmentation"
 
 # Extra args for the Python CLI (optional)
-$ExtraArgs = @(   							# e.g. @("--moco") or @("--gap-factor", "2.5")
+$ExtraArgs = @(   							# e.g. @("--gap-factor", "2.5")
 	#"--hilum-open-fraction", "0.4"          # enable hilum cleanup; open radius = 0.4 * minor-axis (mm)
 	#"--hilum-si-band", "0.40"
 )
 # examples:
-# $ExtraArgs = @()   # all defaults (hilum cleanup OFF, no MoCo)
+# $ExtraArgs = @()   # all defaults (hilum cleanup OFF)
 # $ExtraArgs = @("--hilum-open-fraction", "0.4")   # enable hilum cleanup; open radius = 0.4 * minor-axis (mm), maximum is 0.5
 # $ExtraArgs = @("--hilum-open-fraction", "0.4", "--hilum-si-band", "0.40")  # hilum on; central 40% SI band gates removals
 # $ExtraArgs = @("--gap-factor", "2.5")   # trailing trigger gap vs median to drop last phases
 # $ExtraArgs = @("--threshold-multiplier", "1.0")   # GrabCut threshold multiplier
-# $ExtraArgs = @("--moco")   # enable motion correction
-# $ExtraArgs = @("--moco", "--moco-ref-time", "10")   # MoCo with 10 s reference time
-# $ExtraArgs = @("--moco", "--moco-ref-time", "10", "--moco-maxiter", "40")   # MoCo + optimizer iterations
-# $ExtraArgs = @("--moco", "--second-grabcut")   # MoCo then re-run GrabCut
 
 
 # --- helpers ---
