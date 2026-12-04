@@ -393,22 +393,79 @@ def assign_kidney_sides(gc_labels, dicom_list, spacing, log=None,
 # Hole-fill / hilum
 # =============================================================================
 
-def hole_fill_grabcut(gc_labels):
+def fill_open_hilum(mask, spacing, fraction=1.0):
     """
-    Fill closed holes on *coronal* views (per AP index, axis 0).
+    Fill the renal sinus / pelvis of ONE kidney whose hilum is open.
+
+    A kidney open at the hilum is C-shaped in coronal, axial and sagittal
+    views alike, so a per-slice fill (which needs a closed ring) cannot fill
+    it. In 3D:
+
+      1. Closing with a ball of radius r = fraction * minor axis (mm). A ball
+         that large cannot enter the sinus through the hilar mouth, so the
+         closing bridges the mouth with a smooth arc and fills the pocket
+         (or turns it into an enclosed cavity).
+      2. 3D hole fill closes whatever cavity is left.
+
+    A closing never leaves the convex hull, and concavities wider than the
+    ball are kept, so the result is bean shaped: the hilar dent stays, only
+    its sharp, narrow part (the sinus) is filled. If the hilum is wider than
+    the ball (2 * r) the pocket stays open: increase `fraction`.
+
+    Returns (added, info): added = bool mask of the voxels to add.
+    """
+    info = dict(minor=None, r_mm=None, added_vox=0)
+    added = np.zeros(mask.shape, dtype=bool)
+    if fraction is None or float(fraction) <= 0 or not mask.any():
+        return added, info
+    sp = np.asarray(spacing[:3], dtype=np.float64)
+    if not np.all(sp > 0):                      # e.g. missing slice spacing
+        return added, info
+    minor = kidney_minor_axis_mm(mask, sp)
+    if minor is None:
+        return added, info
+    r = float(fraction) * minor
+    info['minor'], info['r_mm'] = minor, r
+
+    # Crop to the bounding box and zero-pad so the dilation never hits the
+    # array border (a closing cannot leave the bounding box).
+    nzi = np.nonzero(mask)
+    lo = [int(a.min()) for a in nzi]
+    hi = [int(a.max()) + 1 for a in nzi]
+    marg = [int(np.ceil(r / sp[i])) + 2 for i in range(3)]
+    core = mask[lo[0]:hi[0], lo[1]:hi[1], lo[2]:hi[2]]
+    M = np.pad(core, [(m, m) for m in marg], mode='constant')
+
+    dil = distance_transform_edt(~M, sampling=sp) <= r      # dilation by a ball
+    C = distance_transform_edt(dil, sampling=sp) > r        # ... then erosion
+    F = binary_fill_holes(C | M)                            # closing + 3D fill
+    piece = F & ~M
+    added[lo[0]:hi[0], lo[1]:hi[1], lo[2]:hi[2]] = piece[
+        marg[0]:-marg[0], marg[1]:-marg[1], marg[2]:-marg[2]]
+    info['added_vox'] = int(added.sum())
+    return added, info
+
+
+def hole_fill_grabcut(gc_labels, spacing=None, close_fraction=None, log=None):
+    """
+    Fill holes in the GrabCut kidney mask.
 
     Data layout from dicom2hdf5: (rows, cols, z) with axis 0 used as AP
     in the QA coronal display (recon[ap, :, :]).
 
-    - Binary solid mask = binary_fill_holes on each coronal sheet
-    - Hole voxels get nearest kidney ID via 3D EDT seeded from the kidney
-    - Exterior stays 0
+    1. Closed holes on *coronal* views (per AP index, axis 0):
+       - Binary solid mask = binary_fill_holes on each coronal sheet
+       - Hole voxels get nearest kidney ID via 3D EDT seeded from the kidney
+    2. Open hilum (C shape, not fillable per slice): fill_open_hilum() per
+       kidney, when spacing is given and close_fraction > 0.
+    Exterior stays 0.
 
     Returns
     -------
     gc_filled : labeled volume
     hole_fill_added : bool mask of voxels added by fill
     """
+    log = log or (lambda m: print(m))
     kidney_raw = gc_labels > 0
     nx = kidney_raw.shape[0]
     kidney_filled = np.zeros_like(kidney_raw)
@@ -433,6 +490,25 @@ def hole_fill_grabcut(gc_labels):
         gc_filled[holes] = gc_labels[idx[0][holes], idx[1][holes], idx[2][holes]]
 
     gc_filled[~kidney_filled] = 0
+
+    if spacing is not None and close_fraction and float(close_fraction) > 0:
+        if not np.all(np.asarray(spacing[:3], dtype=np.float64) > 0):
+            log('Open-hilum fill: skipped (invalid voxel spacing %s)' % (spacing,))
+            return gc_filled, holes
+        vox_ml = float(np.prod(np.asarray(spacing[:3], dtype=np.float64))) / 1000.0
+        for kid_id in [int(k) for k in np.unique(gc_filled) if k > 0]:
+            kid = gc_filled == kid_id
+            added, info = fill_open_hilum(kid, spacing, close_fraction)
+            added &= (gc_filled == 0)          # never overwrite another kidney
+            if info['minor'] is None:
+                continue
+            gc_filled[added] = kid_id
+            holes |= added
+            log('Open-hilum fill: kidney %d  closing r=%.1f mm (fraction %.2f x minor %.1f mm)'
+                '  -> added %.1f mL (%.1f%% of kidney)' % (
+                    kid_id, info['r_mm'], float(close_fraction), info['minor'],
+                    int(added.sum()) * vox_ml,
+                    100.0 * int(added.sum()) / max(1, int(kid.sum()))))
     return gc_filled, holes
 
 
@@ -557,6 +633,7 @@ def run_kmeans_morph_pipeline(
         gap_factor=2.5,
         hilum_open_fraction=None,
         hilum_si_band=0.40,
+        hilum_close_fraction=1.0,
 ):
     log = RunLog()
     if root_path is None:
@@ -586,8 +663,9 @@ def run_kmeans_morph_pipeline(
     gc_labels = assign_kidney_sides(gc_labels, dicom_list, spacing, log=log)
 
     grabcut_raw = gc_labels > 0
-    gc_filled, hole_fill_added = hole_fill_grabcut(gc_labels)
-    log('After coronal hole-fill: %s  (filled hole vox=%d)' % (
+    gc_filled, hole_fill_added = hole_fill_grabcut(
+        gc_labels, spacing=spacing, close_fraction=hilum_close_fraction, log=log)
+    log('After hole-fill: %s  (filled hole vox=%d)' % (
         np.unique(gc_filled), int(hole_fill_added.sum())))
 
     gc_pre_hilum = gc_filled.copy()

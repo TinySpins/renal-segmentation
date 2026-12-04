@@ -26,6 +26,11 @@ def main():
     p.add_argument(
         '--hilum-si-band', type=float, default=0.40,
         help='Central SI fraction gating hilum removals (default 0.40).')
+    p.add_argument(
+        '--hilum-close-fraction', type=float, default=1.0,
+        help='Fill an open hilum (C-shaped kidney): 3D closing with radius = '
+             'fraction * minor-axis (mm), then hole fill. Raise it if the hilum '
+             'is wide and the sinus stays unfilled. 0 = off (default 1.0).')
     args = p.parse_args()
 
     run_kmeans_morph_pipeline(
@@ -36,6 +41,7 @@ def main():
         gap_factor=args.gap_factor,
         hilum_open_fraction=args.hilum_open_fraction,
         hilum_si_band=args.hilum_si_band,
+        hilum_close_fraction=args.hilum_close_fraction,
     )
 
 

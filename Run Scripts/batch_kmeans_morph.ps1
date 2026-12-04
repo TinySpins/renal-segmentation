@@ -14,11 +14,14 @@ $Image   = "umityoruk/renal-segmentation"
 $ExtraArgs = @(   							# e.g. @("--gap-factor", "2.5")
 	#"--hilum-open-fraction", "0.4"          # enable hilum cleanup; open radius = 0.4 * minor-axis (mm)
 	#"--hilum-si-band", "0.40"
+	#"--hilum-close-fraction", "1.0"          # open-hilum fill: closing radius = 1.0 * minor-axis (mm); 0 = off
 )
 # examples:
-# $ExtraArgs = @()   # all defaults (hilum cleanup OFF)
+# $ExtraArgs = @()   # all defaults (hilum cleanup OFF, open-hilum fill ON with fraction 1.0)
 # $ExtraArgs = @("--hilum-open-fraction", "0.4")   # enable hilum cleanup; open radius = 0.4 * minor-axis (mm), maximum is 0.5
 # $ExtraArgs = @("--hilum-open-fraction", "0.4", "--hilum-si-band", "0.40")  # hilum on; central 40% SI band gates removals
+# $ExtraArgs = @("--hilum-close-fraction", "1.25")   # wider closing: fills a wider open hilum (more of the hilar dent is lost)
+# $ExtraArgs = @("--hilum-close-fraction", "0")      # switch the open-hilum fill off
 # $ExtraArgs = @("--gap-factor", "2.5")   # trailing trigger gap vs median to drop last phases
 # $ExtraArgs = @("--threshold-multiplier", "1.0")   # GrabCut threshold multiplier
 
