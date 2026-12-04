@@ -3,6 +3,7 @@
 from __future__ import print_function
 
 import os
+import textwrap
 import numpy as np
 import matplotlib
 matplotlib.use('Agg')
@@ -18,6 +19,49 @@ def _ensure_dir(path):
             os.makedirs(d)
         except OSError:
             pass
+
+
+def _wrap_log_lines(lines, max_chars):
+    """Hard-wrap each log line to max_chars (continuation lines indented)."""
+    out = []
+    for ln in lines:
+        if not ln.strip():
+            out.append('')
+            continue
+        out.extend(textwrap.wrap(
+            ln, width=max_chars, subsequent_indent='    ',
+            break_long_words=True, break_on_hyphens=False))
+    return out
+
+
+def _fit_log_text(log_lines, fig_w_in, fig_h_in, left=0.04, right=0.02,
+                  top=0.93, bottom=0.03, max_fs=7.0, min_fs=5.0):
+    """
+    Return (text, fontsize) for the monospace log page so the whole text
+    stays inside the page. Shrinks the font first (max_fs -> min_fs); if it
+    still does not fit, keeps the first third and the last two thirds of the
+    lines and marks the omitted middle.
+    """
+    raw = '\n'.join(log_lines).split('\n') if log_lines else ['(no log lines)']
+    avail_w = (1.0 - left - right) * fig_w_in * 72.0      # points
+    avail_h = (top - bottom) * fig_h_in * 72.0
+    fs = float(max_fs)
+    while True:
+        chars = max(20, int(avail_w / (0.62 * fs)))        # monospace advance
+        lines = _wrap_log_lines(raw, chars)
+        cap = int(avail_h / (1.25 * fs))                   # line height
+        if len(lines) <= cap or fs <= min_fs:
+            break
+        fs = max(float(min_fs), fs - 0.5)
+    if len(lines) > cap:
+        n_keep = max(2, cap - 1)
+        n_head = n_keep // 3
+        n_tail = n_keep - n_head
+        n_omit = len(lines) - n_head - n_tail
+        lines = (lines[:n_head]
+                 + ['... (%d lines omitted) ...' % n_omit]
+                 + lines[-n_tail:])
+    return '\n'.join(lines), fs
 
 
 def _coronal_slab(vol3d, ap_index):
@@ -180,18 +224,12 @@ def write_qa_pdf(
         # ----- 1) metrics -----
         fig = plt.figure(figsize=(11.69, 8.27))
         fig.suptitle('Processing metrics / log', fontsize=14, y=0.97)
-        text = '\n'.join(log_lines) if log_lines else '(no log lines)'
-        lines = text.split('\n')
-        if len(lines) > 95:
-            lines = (
-                ['... (%d earlier lines omitted) ...' % (len(lines) - 95)]
-                + lines[-95:]
-            )
-            text = '\n'.join(lines)
+        fig_w, fig_h = fig.get_size_inches()
+        text, log_fs = _fit_log_text(log_lines, fig_w, fig_h)
         fig.text(
             0.04, 0.93, text,
-            family='monospace', fontsize=7,
-            va='top', ha='left', wrap=True,
+            family='monospace', fontsize=log_fs,
+            va='top', ha='left',
         )
         pdf.savefig(fig)
         plt.close(fig)

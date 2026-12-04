@@ -276,6 +276,120 @@ def export_all_outputs(recon, final_labels, whole_kidney, dicom_list, spacing,
 
 
 # =============================================================================
+# Kidney side (L/R)
+# =============================================================================
+
+def _patient_left_model(dicom_list, nz, spacing):
+    """
+    Patient-left coordinate (DICOM LPS +x, mm) of a voxel index:
+        x_left = x0 + dot(fx, [row, col, slice])
+    Uses ImageOrientationPatient / ImagePositionPatient of the first and last
+    slice of the first time point (dicom_list is time-major, slice-minor).
+    Returns (x0, fx) or None if the header has no usable geometry.
+    """
+    try:
+        ds0 = _read_dicom_force(dicom_list[0])
+        iop = [float(v) for v in ds0.ImageOrientationPatient]
+        ipp0 = np.array([float(v) for v in ds0.ImagePositionPatient],
+                        dtype=np.float64)
+        d_row = np.array(iop[0:3], dtype=np.float64)   # direction of +col index
+        d_col = np.array(iop[3:6], dtype=np.float64)   # direction of +row index
+        d_sl = np.cross(d_row, d_col)
+        n = np.linalg.norm(d_sl)
+        if n < 1e-8:
+            return None
+        d_sl = d_sl / n
+        dy = float(ds0.PixelSpacing[0])                # row spacing
+        dx = float(ds0.PixelSpacing[1])                # column spacing
+        dz = float(spacing[2]) if spacing[2] else float(
+            getattr(ds0, 'SliceThickness', 1.0) or 1.0)
+        if nz >= 2:
+            dsN = _read_dicom_force(dicom_list[nz - 1])
+            ippN = np.array([float(v) for v in dsN.ImagePositionPatient],
+                            dtype=np.float64)
+            dz_signed = float(np.dot(ippN - ipp0, d_sl)) / float(nz - 1)
+            if abs(dz_signed) > 1e-6:
+                dz = dz_signed
+        fx = np.array([d_col[0] * dy, d_row[0] * dx, d_sl[0] * dz],
+                      dtype=np.float64)
+        return float(ipp0[0]), fx
+    except Exception:
+        return None
+
+
+def assign_kidney_sides(gc_labels, dicom_list, spacing, log=None,
+                        min_sep_mm=10.0, min_offset_mm=20.0):
+    """
+    Renumber kidney IDs by patient side: ID 1 = patient LEFT (labels 2/4/6),
+    ID 2 = patient RIGHT (labels 3/5/7), matching the QA legend.
+
+    GrabCut IDs come from scipy.ndimage.label, which numbers components in
+    raster order (the one reaching furthest toward row 0 gets ID 1). That has
+    nothing to do with laterality, so IDs cannot be used as sides directly.
+
+    Side comes from DICOM geometry (LPS: +x = patient left):
+      - 2 kidneys: the one with the larger x is left.
+      - 1 kidney : left/right of the FOV centre (assumes a roughly centred
+                   patient); left unchanged if within min_offset_mm of it.
+      - otherwise (or no geometry / ambiguous): IDs are returned unchanged.
+    """
+    log = log or (lambda m: print(m))
+    ids = [int(k) for k in np.unique(gc_labels) if k > 0]
+    if not ids:
+        return gc_labels
+    if len(ids) > 2:
+        log('Kidney sides: %d components %s; expected 1 or 2 -> IDs unchanged '
+            '(L/R NOT verified)' % (len(ids), ids))
+        return gc_labels
+
+    model = _patient_left_model(dicom_list, gc_labels.shape[2], spacing)
+    if model is None:
+        log('Kidney sides: no usable DICOM orientation -> IDs unchanged '
+            '(L/R NOT verified)')
+        return gc_labels
+    x0, fx = model
+
+    def x_left(ijk):
+        return x0 + float(np.dot(fx, ijk))
+
+    xs = {}
+    for k in ids:
+        cen = np.array([a.mean() for a in np.nonzero(gc_labels == k)],
+                       dtype=np.float64)
+        xs[k] = x_left(cen)
+
+    if len(ids) == 2:
+        a, b = ids
+        if abs(xs[a] - xs[b]) < min_sep_mm:
+            log('Kidney sides: centroids only %.1f mm apart in L-R -> IDs '
+                'unchanged (L/R NOT verified)' % abs(xs[a] - xs[b]))
+            return gc_labels
+        left_id, right_id = (a, b) if xs[a] > xs[b] else (b, a)
+        new_id = {left_id: 1, right_id: 2}
+        log('Kidney sides: GrabCut ID %d (x=%+.1f mm) = LEFT, ID %d (x=%+.1f mm) '
+            '= RIGHT -> %s' % (
+                left_id, xs[left_id], right_id, xs[right_id],
+                'IDs unchanged' if left_id == 1 else 'IDs swapped'))
+    else:
+        k = ids[0]
+        centre = x_left((np.array(gc_labels.shape[:3], dtype=np.float64) - 1.0) / 2.0)
+        off = xs[k] - centre
+        if abs(off) < min_offset_mm:
+            log('Kidney sides: single kidney only %.1f mm from FOV centre -> '
+                'IDs unchanged (L/R NOT verified)' % abs(off))
+            return gc_labels
+        side = 'LEFT' if off > 0 else 'RIGHT'
+        new_id = {k: 1 if off > 0 else 2}
+        log('Kidney sides: single kidney %+.1f mm from FOV centre -> %s '
+            '(assumes patient is centred in the FOV)' % (off, side))
+
+    out = np.zeros_like(gc_labels)
+    for old, new in new_id.items():
+        out[gc_labels == old] = new
+    return out
+
+
+# =============================================================================
 # Hole-fill / hilum
 # =============================================================================
 
@@ -307,14 +421,16 @@ def hole_fill_grabcut(gc_labels):
 
     holes = kidney_filled & ~kidney_raw
 
-    # 3D EDT: non-zero = kidney seeds
-    idx = distance_transform_edt(
-        kidney_raw, return_distances=False, return_indices=True)
-
     gc_filled = np.zeros_like(gc_labels)
     gc_filled[kidney_raw] = gc_labels[kidney_raw]
     if np.any(holes):
-        gc_filled[holes] = gc_labels[idx[0], idx[1], idx[2]][holes]
+        # distance_transform_edt gives, for every NON-ZERO voxel, the index of
+        # the nearest ZERO voxel. The kidney voxels must therefore be the
+        # zeros (input = ~kidney_raw); with kidney_raw as input every hole
+        # voxel (zero) points at itself and receives label 0.
+        idx = distance_transform_edt(
+            ~kidney_raw, return_distances=False, return_indices=True)
+        gc_filled[holes] = gc_labels[idx[0][holes], idx[1][holes], idx[2][holes]]
 
     gc_filled[~kidney_filled] = 0
     return gc_filled, holes
@@ -485,6 +601,9 @@ def run_kmeans_morph_pipeline(
                 recon, temp_res=temp_res, spacing=spacing,
                 root_path=root_path, threshold_multiplier=threshold_multiplier,
             )
+
+    # ID 1 = patient left, ID 2 = patient right (GrabCut order is arbitrary)
+    gc_labels = assign_kidney_sides(gc_labels, dicom_list, spacing, log=log)
 
     grabcut_raw = gc_labels > 0
     gc_filled, hole_fill_added = hole_fill_grabcut(gc_labels)
