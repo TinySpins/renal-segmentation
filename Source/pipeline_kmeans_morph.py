@@ -116,6 +116,49 @@ def drop_trailing_high_trigger_frames(recon, dicom_list, gap_factor=2.5, log=Non
     return recon
 
 
+def drop_trailing_dark_frames(recon, dark_frac=0.2, log=None):
+    """
+    Drop trailing frames whose signal is near zero.
+
+    The trigger-based drop only sees the last few gaps and cannot catch
+    initial (pre-contrast / empty) frames that were sorted to the end because
+    of a wrong trigger time. After the bolus the signal never falls back to
+    the pre-contrast level within a scan, so near-zero frames at the END are
+    misplaced. Frames at the START are left alone (a subtracted series
+    legitimately starts near zero).
+
+    Frame signal = 99th percentile of the (subsampled) frame. A trailing
+    frame is dark if it is below dark_frac * the 90th percentile of the
+    per-frame signals. Nothing is dropped if that would remove more than
+    half of the frames. dark_frac <= 0 disables the check.
+    """
+    log = log or (lambda m: print(m))
+    nt = recon.shape[3]
+    if not dark_frac or float(dark_frac) <= 0 or nt < 4:
+        return recon
+    sig = np.array([np.percentile(recon[::2, ::2, ::2, t], 99) for t in range(nt)],
+                   dtype=np.float64)
+    ref = float(np.percentile(sig, 90))
+    if ref <= 0:
+        return recon
+    thr = float(dark_frac) * ref
+    n_dark = 0
+    while n_dark < nt - 1 and sig[nt - 1 - n_dark] < thr:
+        n_dark += 1
+    if n_dark == 0:
+        log('Dark-frame check: no trailing frame below %.0f%% of the reference signal'
+            % (100.0 * float(dark_frac)))
+        return recon
+    if n_dark > nt // 2:
+        log('Dark-frame check: %d of %d trailing frames look dark - NOT dropped '
+            '(more than half of the series)' % (n_dark, nt))
+        return recon
+    log('Dark-frame check: last %d frame(s) are near zero (%s vs reference %.0f) -> dropped; '
+        'shape %s' % (n_dark, np.round(sig[nt - n_dark:], 1), ref,
+                      recon.shape[:3] + (nt - n_dark,)))
+    return recon[..., :nt - n_dark]
+
+
 def build_affine_from_dicom(dicom_list, nz, spacing):
     templates = dicom_list[:nz]
     ds0 = _read_dicom_force(templates[0])
@@ -634,6 +677,7 @@ def run_kmeans_morph_pipeline(
         hilum_open_fraction=None,
         hilum_si_band=0.40,
         hilum_close_fraction=1.0,
+        dark_frame_fraction=0.2,
 ):
     log = RunLog()
     if root_path is None:
@@ -651,6 +695,7 @@ def run_kmeans_morph_pipeline(
 
     recon = drop_trailing_high_trigger_frames(
         recon, dicom_list, gap_factor=gap_factor, log=log)
+    recon = drop_trailing_dark_frames(recon, dark_frac=dark_frame_fraction, log=log)
 
     log('Running GrabCut...')
     gc_labels = renal_segment_v4(

@@ -21,6 +21,10 @@ def main():
     p.add_argument('--threshold-multiplier', type=float, default=1.0)
     p.add_argument('--gap-factor', type=float, default=2.5)
     p.add_argument(
+        '--dark-frame-fraction', type=float, default=0.2,
+        help='Drop trailing frames whose signal is below this fraction of the '
+             'reference signal (misplaced initial/empty frames). 0 = off (default 0.2).')
+    p.add_argument(
         '--hilum-open-fraction', type=float, default=None,
         help='Enable hilum cleanup; radius = fraction * minor-axis (mm). Omit=off.')
     p.add_argument(
@@ -39,6 +43,7 @@ def main():
         threshold_multiplier=args.threshold_multiplier,
         root_path=ROOT,
         gap_factor=args.gap_factor,
+        dark_frame_fraction=args.dark_frame_fraction,
         hilum_open_fraction=args.hilum_open_fraction,
         hilum_si_band=args.hilum_si_band,
         hilum_close_fraction=args.hilum_close_fraction,
