@@ -22,7 +22,6 @@ $ExtraArgs = @(   							# e.g. @("--gap-factor", "2.5")
 # $ExtraArgs = @("--hilum-open-fraction", "0.4", "--hilum-si-band", "0.40")  # hilum on; central 40% SI band gates removals
 # $ExtraArgs = @("--hilum-close-fraction", "1.25")   # wider closing: fills a wider open hilum (more of the hilar dent is lost)
 # $ExtraArgs = @("--hilum-close-fraction", "0")      # switch the open-hilum fill off
-# $ExtraArgs = @("--dark-frame-fraction", "0.3")   # drop trailing near-zero frames below 30% of the reference signal; 0 = off
 # $ExtraArgs = @("--gap-factor", "2.5")   # trailing trigger gap vs median to drop last phases
 # $ExtraArgs = @("--threshold-multiplier", "1.0")   # GrabCut threshold multiplier
 

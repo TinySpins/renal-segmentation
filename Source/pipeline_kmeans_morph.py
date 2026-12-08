@@ -60,26 +60,117 @@ def _read_dicom_force(path):
         return dicom.read_file(path, force=True)
 
 
-def drop_trailing_high_trigger_frames(recon, dicom_list, gap_factor=2.5, log=None):
+def _dicom_clock_s(value):
+    """DICOM TM string (HHMMSS.ffffff) -> seconds since midnight, or None."""
+    try:
+        at = str(value).strip()
+        hh, mm = float(at[0:2]), float(at[2:4])
+        ss = float(at[4:]) if len(at) > 4 else 0.0
+        return hh * 3600.0 + mm * 60.0 + ss
+    except (TypeError, ValueError):
+        return None
+
+
+def sort_untimed_frames(recon, dicom_list, log=None):
+    """
+    Put frames that have no TriggerTime tag where they belong.
+
+    The loaders sort time points by TriggerTime (ms). A frame without that tag
+    falls back to its AcquisitionTime in ms since midnight (~5e7), which sorts
+    it LAST however early it was acquired (e.g. an initial / mask frame), so a
+    near-zero frame ends up at the end of the curves. Here such a frame is
+    placed by the acquisition clock if that clock agrees with the TriggerTime
+    of the other frames (clock - trigger is constant); otherwise it is treated
+    as an initial frame and placed first.
+
+    Returns (recon, dicom_list, triggers_ms, temp_res_s): frames and their
+    DICOM blocks re-ordered, the corrected trigger time (ms) of every frame
+    and the median spacing of the timed frames (s). If every frame has a
+    TriggerTime, returns (recon, dicom_list, None, None) unchanged.
+    """
+    log = log or (lambda m: print(m))
+    nz, nt = recon.shape[2], recon.shape[3]
+    dicom_list = list(dicom_list)
+    nt_eff = min(nt, len(dicom_list) // nz)
+    trig, acq = [], []
+    for t in range(nt_eff):
+        ds = _read_dicom_force(dicom_list[t * nz])
+        try:
+            trig.append(float(ds.TriggerTime))
+        except (AttributeError, TypeError, ValueError):
+            trig.append(None)
+        acq.append(_dicom_clock_s(getattr(ds, 'AcquisitionTime', None)))
+    timed = [i for i in range(nt_eff) if trig[i] is not None]
+    untimed = [i for i in range(nt_eff) if trig[i] is None]
+    if not untimed or len(timed) < 3:
+        return recon, dicom_list, None, None
+
+    tt = np.array([trig[i] for i in timed], dtype=np.float64)
+    d = np.diff(np.sort(tt))
+    d = d[d > 1e-6]
+    if d.size == 0:
+        return recon, dicom_list, None, None
+    delta = float(np.median(d))                       # ms between timed frames
+
+    # Is the acquisition clock consistent with TriggerTime on the timed frames?
+    off = [acq[i] - trig[i] / 1000.0 for i in timed if acq[i] is not None]
+    clock_ok = (len(off) == len(timed)
+                and (max(off) - min(off)) <= max(1.0, 0.5 * delta / 1000.0))
+    off_med = float(np.median(off)) if clock_ok else None
+
+    key = np.zeros(nt_eff, dtype=np.float64)
+    for i in timed:
+        key[i] = trig[i]
+    t_first = float(tt.min())
+    untimed.sort(key=lambda i: (acq[i] is None, acq[i] if acq[i] is not None else 0.0, i))
+    for k, i in enumerate(untimed):
+        if clock_ok and acq[i] is not None:
+            key[i] = (acq[i] - off_med) * 1000.0
+            how = 'placed by acquisition clock'
+        else:
+            key[i] = t_first - (len(untimed) - k) * delta
+            how = 'no usable clock, treated as initial frame'
+        log('Frame sort: frame %d has no TriggerTime (loader sort key %s ms) -> %s, '
+            'trigger %.0f ms' % (
+                i, ('%.0f' % (acq[i] * 1000.0)) if acq[i] is not None else 'n/a',
+                how, key[i]))
+
+    order = np.argsort(key, kind='mergesort')
+    new_pos = dict((int(f), pos) for pos, f in enumerate(order))
+    log('Frame sort: frame(s) %s moved to position(s) %s; temporal resolution %.3f s' % (
+        untimed, [new_pos[i] for i in untimed], delta / 1000.0))
+    recon = recon[..., :nt_eff]
+    if not np.array_equal(order, np.arange(nt_eff)):
+        recon = recon[..., order]
+    blocks = [dicom_list[t * nz:(t + 1) * nz] for t in range(nt_eff)]
+    new_list = [f for t in order for f in blocks[int(t)]] + dicom_list[nt_eff * nz:]
+    return recon, new_list, key[order], delta / 1000.0
+
+
+def drop_trailing_high_trigger_frames(recon, dicom_list, gap_factor=2.5, log=None,
+                                      triggers=None):
+    """
+    Drop trailing frames whose trigger gap exceeds gap_factor * median gap.
+    triggers = per-frame trigger times in ms (e.g. from sort_untimed_frames);
+    if None they are read from the DICOM headers.
+    """
     log = log or (lambda m: print(m))
     nx, ny, nz, nt = recon.shape
     n_files = len(dicom_list)
-    triggers = []
-    for t in range(nt):
-        idx = t * nz
-        if idx >= n_files:
-            break
-        ds = _read_dicom_force(dicom_list[idx])
-        if hasattr(ds, 'TriggerTime') and ds.TriggerTime is not None:
-            tr = float(ds.TriggerTime)
-        elif hasattr(ds, 'AcquisitionTime') and ds.AcquisitionTime is not None:
-            at = str(ds.AcquisitionTime)
-            hh, mm = float(at[0:2]), float(at[2:4])
-            ss = float(at[4:]) if len(at) > 4 else 0.0
-            tr = hh * 3600 + mm * 60 + ss
-        else:
-            tr = float(t)
-        triggers.append(tr)
+    if triggers is None:
+        triggers = []
+        for t in range(nt):
+            idx = t * nz
+            if idx >= n_files:
+                break
+            ds = _read_dicom_force(dicom_list[idx])
+            if hasattr(ds, 'TriggerTime') and ds.TriggerTime is not None:
+                tr = float(ds.TriggerTime)
+            elif hasattr(ds, 'AcquisitionTime') and ds.AcquisitionTime is not None:
+                tr = (_dicom_clock_s(ds.AcquisitionTime) or 0.0) * 1000.0   # ms, like TriggerTime
+            else:
+                tr = float(t)
+            triggers.append(tr)
 
     triggers = np.asarray(triggers, dtype=np.float64)
     nt_eff = len(triggers)
@@ -114,49 +205,6 @@ def drop_trailing_high_trigger_frames(recon, dicom_list, gap_factor=2.5, log=Non
     else:
         log('No trailing high-trigger frames dropped')
     return recon
-
-
-def drop_trailing_dark_frames(recon, dark_frac=0.2, log=None):
-    """
-    Drop trailing frames whose signal is near zero.
-
-    The trigger-based drop only sees the last few gaps and cannot catch
-    initial (pre-contrast / empty) frames that were sorted to the end because
-    of a wrong trigger time. After the bolus the signal never falls back to
-    the pre-contrast level within a scan, so near-zero frames at the END are
-    misplaced. Frames at the START are left alone (a subtracted series
-    legitimately starts near zero).
-
-    Frame signal = 99th percentile of the (subsampled) frame. A trailing
-    frame is dark if it is below dark_frac * the 90th percentile of the
-    per-frame signals. Nothing is dropped if that would remove more than
-    half of the frames. dark_frac <= 0 disables the check.
-    """
-    log = log or (lambda m: print(m))
-    nt = recon.shape[3]
-    if not dark_frac or float(dark_frac) <= 0 or nt < 4:
-        return recon
-    sig = np.array([np.percentile(recon[::2, ::2, ::2, t], 99) for t in range(nt)],
-                   dtype=np.float64)
-    ref = float(np.percentile(sig, 90))
-    if ref <= 0:
-        return recon
-    thr = float(dark_frac) * ref
-    n_dark = 0
-    while n_dark < nt - 1 and sig[nt - 1 - n_dark] < thr:
-        n_dark += 1
-    if n_dark == 0:
-        log('Dark-frame check: no trailing frame below %.0f%% of the reference signal'
-            % (100.0 * float(dark_frac)))
-        return recon
-    if n_dark > nt // 2:
-        log('Dark-frame check: %d of %d trailing frames look dark - NOT dropped '
-            '(more than half of the series)' % (n_dark, nt))
-        return recon
-    log('Dark-frame check: last %d frame(s) are near zero (%s vs reference %.0f) -> dropped; '
-        'shape %s' % (n_dark, np.round(sig[nt - n_dark:], 1), ref,
-                      recon.shape[:3] + (nt - n_dark,)))
-    return recon[..., :nt - n_dark]
 
 
 def build_affine_from_dicom(dicom_list, nz, spacing):
@@ -677,7 +725,6 @@ def run_kmeans_morph_pipeline(
         hilum_open_fraction=None,
         hilum_si_band=0.40,
         hilum_close_fraction=1.0,
-        dark_frame_fraction=0.2,
 ):
     log = RunLog()
     if root_path is None:
@@ -693,9 +740,13 @@ def run_kmeans_morph_pipeline(
     log('Loaded shape: %s  temp_res(s): %s  spacing: %s' % (
         recon.shape, temp_res, spacing))
 
+    # Frames without TriggerTime would be sorted last by the loader: re-order them first
+    recon, dicom_list, trig_ms, tr_s = sort_untimed_frames(recon, dicom_list, log=log)
+    if tr_s is not None and abs(tr_s - temp_res) > 0.01 * temp_res:
+        log('temp_res corrected: %.3f s -> %.3f s' % (temp_res, tr_s))
+        temp_res = tr_s
     recon = drop_trailing_high_trigger_frames(
-        recon, dicom_list, gap_factor=gap_factor, log=log)
-    recon = drop_trailing_dark_frames(recon, dark_frac=dark_frame_fraction, log=log)
+        recon, dicom_list, gap_factor=gap_factor, log=log, triggers=trig_ms)
 
     log('Running GrabCut...')
     gc_labels = renal_segment_v4(
