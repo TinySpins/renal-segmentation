@@ -71,22 +71,20 @@ def _dicom_clock_s(value):
         return None
 
 
-def sort_untimed_frames(recon, dicom_list, log=None):
+def drop_untimed_frames(recon, dicom_list, log=None):
     """
-    Put frames that have no TriggerTime tag where they belong.
+    Drop frames whose TriggerTime tag is missing.
 
-    The loaders sort time points by TriggerTime (ms). A frame without that tag
-    falls back to its AcquisitionTime in ms since midnight (~5e7), which sorts
-    it LAST however early it was acquired (e.g. an initial / mask frame), so a
-    near-zero frame ends up at the end of the curves. Here such a frame is
-    placed by the acquisition clock if that clock agrees with the TriggerTime
-    of the other frames (clock - trigger is constant); otherwise it is treated
-    as an initial frame and placed first.
+    The loaders sort time points by TriggerTime (ms). A frame without the tag
+    falls back to its AcquisitionTime in ms since midnight (~5e7): it is sorted
+    LAST however early it was acquired, and its timing cannot be compared with
+    the other frames, so it is dropped. Nothing is dropped if the frames with a
+    TriggerTime are not the clear majority (e.g. a series without TriggerTime).
 
-    Returns (recon, dicom_list, triggers_ms, temp_res_s): frames and their
-    DICOM blocks re-ordered, the corrected trigger time (ms) of every frame
-    and the median spacing of the timed frames (s). If every frame has a
-    TriggerTime, returns (recon, dicom_list, None, None) unchanged.
+    Returns (recon, dicom_list, triggers_ms, temp_res_s). triggers_ms = trigger
+    time (ms) of every kept frame, or None when frames have no TriggerTime to
+    compare. temp_res_s = median spacing of the kept frames (s), only given
+    when frames were dropped.
     """
     log = log or (lambda m: print(m))
     nz, nt = recon.shape[2], recon.shape[3]
@@ -100,59 +98,45 @@ def sort_untimed_frames(recon, dicom_list, log=None):
         except (AttributeError, TypeError, ValueError):
             trig.append(None)
         acq.append(_dicom_clock_s(getattr(ds, 'AcquisitionTime', None)))
-    timed = [i for i in range(nt_eff) if trig[i] is not None]
-    untimed = [i for i in range(nt_eff) if trig[i] is None]
-    if not untimed or len(timed) < 3:
+    bad = [i for i in range(nt_eff) if trig[i] is None]
+    good = [i for i in range(nt_eff) if trig[i] is not None]
+
+    if not bad:
+        log('TriggerTime check: all %d frames have a TriggerTime' % nt_eff)
+        return recon, dicom_list, np.array(trig, dtype=np.float64), None
+    if not good:
+        log('TriggerTime check: no frame has a TriggerTime, nothing to compare -> '
+            'all %d frames kept' % nt_eff)
+        return recon, dicom_list, None, None
+    if len(good) < 3 or len(good) <= len(bad):
+        log('TriggerTime check: %d of %d frames have no TriggerTime, too many to tell '
+            'which are bad -> all frames kept' % (len(bad), nt_eff))
         return recon, dicom_list, None, None
 
-    tt = np.array([trig[i] for i in timed], dtype=np.float64)
+    log('TriggerTime check: dropped %d of %d frame(s) without a TriggerTime: frame(s) %s '
+        '(AcquisitionTime %s s) -> %d frames left' % (
+            len(bad), nt_eff, bad,
+            ', '.join(('%.0f' % acq[i]) if acq[i] is not None else 'n/a' for i in bad),
+            len(good)))
+    tt = np.array([trig[i] for i in good], dtype=np.float64)
     d = np.diff(np.sort(tt))
     d = d[d > 1e-6]
-    if d.size == 0:
-        return recon, dicom_list, None, None
-    delta = float(np.median(d))                       # ms between timed frames
-
-    # Is the acquisition clock consistent with TriggerTime on the timed frames?
-    off = [acq[i] - trig[i] / 1000.0 for i in timed if acq[i] is not None]
-    clock_ok = (len(off) == len(timed)
-                and (max(off) - min(off)) <= max(1.0, 0.5 * delta / 1000.0))
-    off_med = float(np.median(off)) if clock_ok else None
-
-    key = np.zeros(nt_eff, dtype=np.float64)
-    for i in timed:
-        key[i] = trig[i]
-    t_first = float(tt.min())
-    untimed.sort(key=lambda i: (acq[i] is None, acq[i] if acq[i] is not None else 0.0, i))
-    for k, i in enumerate(untimed):
-        if clock_ok and acq[i] is not None:
-            key[i] = (acq[i] - off_med) * 1000.0
-            how = 'placed by acquisition clock'
-        else:
-            key[i] = t_first - (len(untimed) - k) * delta
-            how = 'no usable clock, treated as initial frame'
-        log('Frame sort: frame %d has no TriggerTime (loader sort key %s ms) -> %s, '
-            'trigger %.0f ms' % (
-                i, ('%.0f' % (acq[i] * 1000.0)) if acq[i] is not None else 'n/a',
-                how, key[i]))
-
-    order = np.argsort(key, kind='mergesort')
-    new_pos = dict((int(f), pos) for pos, f in enumerate(order))
-    log('Frame sort: frame(s) %s moved to position(s) %s; temporal resolution %.3f s' % (
-        untimed, [new_pos[i] for i in untimed], delta / 1000.0))
-    recon = recon[..., :nt_eff]
-    if not np.array_equal(order, np.arange(nt_eff)):
-        recon = recon[..., order]
+    delta = float(np.median(d)) if d.size else 0.0            # ms between kept frames
+    keep = np.zeros(nt_eff, dtype=bool)
+    keep[good] = True
     blocks = [dicom_list[t * nz:(t + 1) * nz] for t in range(nt_eff)]
-    new_list = [f for t in order for f in blocks[int(t)]] + dicom_list[nt_eff * nz:]
-    return recon, new_list, key[order], delta / 1000.0
+    new_list = [f for t in good for f in blocks[t]] + dicom_list[nt_eff * nz:]
+    return (recon[..., :nt_eff][..., keep], new_list, tt,
+            delta / 1000.0 if delta > 0 else None)
 
 
 def drop_trailing_high_trigger_frames(recon, dicom_list, gap_factor=2.5, log=None,
                                       triggers=None):
     """
     Drop trailing frames whose trigger gap exceeds gap_factor * median gap.
-    triggers = per-frame trigger times in ms (e.g. from sort_untimed_frames);
+    triggers = per-frame trigger times in ms (e.g. from drop_untimed_frames);
     if None they are read from the DICOM headers.
+    Every message states what this check did (dropped / not needed / skipped).
     """
     log = log or (lambda m: print(m))
     nx, ny, nz, nt = recon.shape
@@ -180,30 +164,36 @@ def drop_trailing_high_trigger_frames(recon, dicom_list, gap_factor=2.5, log=Non
 
     log('Trigger times (per phase): %s' % (np.round(triggers, 2),))
     if nt < 3:
+        log('Trailing-gap check skipped: only %d time point(s)' % nt)
         return recon
 
     dt = np.diff(triggers)
     dt_pos = dt[dt > 1e-6]
     med_dt = float(np.median(dt_pos)) if dt_pos.size else 0.0
     log('Median Δtrigger = %.3f' % med_dt)
+    if med_dt <= 0:
+        log('Trailing-gap check skipped: no positive trigger spacing')
+        return recon
 
+    limit = gap_factor * med_dt
     keep = np.ones(nt, dtype=bool)
-    if med_dt > 0:
-        for t in range(nt - 1, 0, -1):
-            gap = triggers[t] - triggers[t - 1]
-            if gap > gap_factor * med_dt:
-                keep[t] = False
-                log('Drop trailing t=%d (trigger=%.2f, gap=%.2f)' % (
-                    t, triggers[t], gap))
-            else:
-                break
+    for t in range(nt - 1, 0, -1):
+        gap = triggers[t] - triggers[t - 1]
+        if gap > limit:
+            keep[t] = False
+            log('Drop trailing t=%d (trigger=%.2f, gap=%.2f)' % (
+                t, triggers[t], gap))
+        else:
+            break
 
     n_drop = int((~keep).sum())
     if n_drop:
         recon = recon[..., keep]
-        log('Dropped %d trailing frame(s); shape %s' % (n_drop, recon.shape))
+        log('Trailing-gap check: dropped %d trailing frame(s) with a gap > %.1f x median '
+            '(%.0f ms); shape %s' % (n_drop, gap_factor, limit, recon.shape))
     else:
-        log('No trailing high-trigger frames dropped')
+        log('Trailing-gap check: last gap %.0f ms <= %.1f x median (%.0f ms) -> no trailing '
+            'frame dropped' % (triggers[-1] - triggers[-2], gap_factor, limit))
     return recon
 
 
@@ -740,13 +730,16 @@ def run_kmeans_morph_pipeline(
     log('Loaded shape: %s  temp_res(s): %s  spacing: %s' % (
         recon.shape, temp_res, spacing))
 
-    # Frames without TriggerTime would be sorted last by the loader: re-order them first
-    recon, dicom_list, trig_ms, tr_s = sort_untimed_frames(recon, dicom_list, log=log)
+    # Frames without a TriggerTime are bad (the loader sorts them last): drop them,
+    # then drop trailing frames with a high trigger gap
+    nt_loaded = recon.shape[3]
+    recon, dicom_list, trig_ms, tr_s = drop_untimed_frames(recon, dicom_list, log=log)
     if tr_s is not None and abs(tr_s - temp_res) > 0.01 * temp_res:
         log('temp_res corrected: %.3f s -> %.3f s' % (temp_res, tr_s))
         temp_res = tr_s
     recon = drop_trailing_high_trigger_frames(
         recon, dicom_list, gap_factor=gap_factor, log=log, triggers=trig_ms)
+    log('Time points kept: %d of %d' % (recon.shape[3], nt_loaded))
 
     log('Running GrabCut...')
     gc_labels = renal_segment_v4(
