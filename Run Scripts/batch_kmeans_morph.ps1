@@ -12,7 +12,7 @@ $Image   = "umityoruk/renal-segmentation"
 
 # Extra args for the Python CLI (optional)
 $ExtraArgs = @(   							# e.g. @("--gap-factor", "2.5")
-	#"--hilum-open-fraction", "0.4"          # enable hilum cleanup; open radius = 0.4 * minor-axis (mm)
+	"--hilum-open-fraction", "0.4"          # enable hilum cleanup; open radius = 0.4 * minor-axis (mm)
 	#"--hilum-si-band", "0.40"
 	#"--hilum-close-fraction", "1.0"          # open-hilum fill: closing radius = 1.0 * minor-axis (mm); 0 = off
 )
